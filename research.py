@@ -207,6 +207,10 @@ async def on_button(call: CallbackQuery, bot: Bot):
         s["step"] = max(0, s["step"] - 1)
     else:
         q = BY_ID[qid]
+        # Защита от двойного нажатия: кнопка должна относиться к вопросу, который сейчас на экране
+        if steps(s["answers"])[s["step"]]["id"] != qid:
+            await call.answer()
+            return
         if q["type"] == "multi" and value != "_next":
             chosen = s["answers"].setdefault(qid, [])
             chosen.remove(value) if value in chosen else chosen.append(value)
