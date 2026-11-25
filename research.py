@@ -38,10 +38,12 @@ QUESTIONS = [
               ("hard", "⏳ Долго и сложно"), ("docs", "📄 Нет документов или чеков"),
               ("fear", "😬 Боюсь ошибиться"), ("trust", "🙄 Не верю, что дадут"),
               ("nothing", "😎 Ничего, я уже всё получаю")]},
-    {"id": "questions", "type": "text",
-     "q": "Самое важное 🙌\nКакие вопросы ты задал бы боту, который помогает получить деньги от государства?",
-     "hint": "Напиши 2–3 вопроса одним сообщением, каждый с новой строки.\n"
-             "Например: «Вернут ли деньги за курсы английского?»"},
+    {"id": "questions", "type": "multi", "custom": True,
+     "q": "Что бы ты спросил у такого бота в первую очередь?",
+     "opts": [("how_much", "💰 Сколько я могу вернуть?"), ("student", "🎓 Что положено студенту?"),
+              ("courses", "💻 Вернут ли за курсы, автошколу?"), ("med", "🩺 Вернут ли за врача, лекарства?"),
+              ("no_job", "🙅 Что положено, если не работаю?"), ("how", "📝 Как оформить без ошибок?"),
+              ("wait", "⏳ Сколько ждать деньги?"), ("family", "👪 Какие выплаты молодым семьям?")]},
     {"id": "lawyer", "type": "one",
      "q": "Доверил бы оформление юристу, если он берёт комиссию только с суммы, которую тебе вернут?",
      "opts": [("yes", "👍 Да"), ("maybe", "🤔 Возможно"), ("no", "👎 Нет, сделаю сам")], "rows": [2, 1]},
@@ -96,6 +98,12 @@ def view(user_id):
         chosen = s["answers"].get(q["id"], [])
         for key, label in q["opts"]:
             kb.button(text=("✅ " if key in chosen else "▫️ ") + label, callback_data=f"rs:{q['id']}:{key}")
+        if q.get("custom"):
+            mine = s["answers"].get("custom")
+            if mine:
+                text += f"\n\n✍️ Твой вопрос: <i>{escape(mine)}</i>"
+            kb.button(text="✍️ Изменить свой вопрос" if mine else "✍️ Добавить свой вопрос",
+                      callback_data="rs:_custom:_")
         kb.button(text="Дальше ➡️", callback_data=f"rs:{q['id']}:_next")
     elif q["type"] == "one":
         for key, label in q["opts"]:
@@ -107,7 +115,7 @@ def view(user_id):
         kb.button(text="⬅️ Назад", callback_data="rs:_back:_")
     sizes = list(q.get("rows") or [1] * len(q.get("opts", [])))
     if q["type"] == "multi":
-        sizes.append(1)
+        sizes += [1, 1] if q.get("custom") else [1]
     if s["step"] > 0:
         sizes.append(1)
     kb.adjust(*sizes)
@@ -127,7 +135,7 @@ async def start(message: Message):
     await message.answer(
         "👋 Привет! Это <b>НДФЛекс</b> — бот, который помогает вернуть деньги от государства.\n\n"
         "Мы делаем его для молодёжи и хотим понять, что вам на самом деле важно. "
-        "Ответь на <b>9 коротких вопросов</b> — это займёт около минуты, почти всё кнопками.\n\n"
+        "Ответь на <b>9 коротких вопросов</b> — это займёт меньше минуты, всё кнопками.\n\n"
         "<blockquote>Опрос анонимный для отчёта: в результатах учебного проекта не будет "
         "ни имён, ни юзернеймов.</blockquote>")
     await begin(message.bot, user_id)
@@ -153,6 +161,19 @@ async def on_button(call: CallbackQuery, bot: Bot):
         await call.answer("Этот опрос уже неактуален — открой ссылку ещё раз", show_alert=True)
         return
     waiting_text.discard(user_id)
+    if qid == "_custom":
+        waiting_text.add(user_id)
+        kb = InlineKeyboardBuilder()
+        kb.button(text="⬅️ Вернуться к вариантам", callback_data="rs:_cancel:_")
+        await call.message.edit_text("✍️ <b>Напиши свой вопрос одним сообщением</b>\n\n"
+                                     "<i>Например: «Вернут ли деньги за курсы английского?»</i>",
+                                     reply_markup=kb.as_markup())
+        await call.answer()
+        return
+    if qid == "_cancel":
+        await call.answer()
+        await show_step(bot, user_id)
+        return
     if qid == "_back":
         s["step"] = max(0, s["step"] - 1)
     else:
@@ -164,7 +185,7 @@ async def on_button(call: CallbackQuery, bot: Bot):
             await call.message.edit_text(text, reply_markup=markup)
             await call.answer()
             return
-        if q["type"] == "multi" and not s["answers"].get(qid):
+        if q["type"] == "multi" and not s["answers"].get(qid) and not (q.get("custom") and s["answers"].get("custom")):
             await call.answer("Выбери хотя бы один вариант 🙂", show_alert=True)
             return
         if q["type"] == "one":
@@ -183,11 +204,10 @@ async def on_text(message: Message, bot: Bot):
         return
     text = (message.text or "").strip()
     if len(text) < 5:
-        await message.answer("Напиши хотя бы один вопрос — это самое ценное в опросе 🙏")
+        await message.answer("Слишком коротко — напиши вопрос чуть подробнее 🙏")
         return
     waiting_text.discard(user_id)
-    s["answers"]["questions"] = text[:1500]
-    s["step"] += 1
+    s["answers"]["custom"] = text[:500]  # свой вопрос; остаёмся на том же шаге
     try:
         await message.delete()  # чтобы опрос оставался одним аккуратным сообщением
     except Exception:
@@ -254,18 +274,18 @@ def stats_text():
 
 
 def questions_text():
-    items = [r["answers"].get("questions", "") for r in responses if r["answers"].get("questions")]
+    items = [r["answers"]["custom"] for r in responses if r["answers"].get("custom")]
     if not items:
         return ""
-    body = "\n\n".join(f"{i}. {escape(t)}" for i, t in enumerate(items, 1))
-    return f"💬 <b>Вопросы, которые люди задали бы боту:</b>\n<blockquote expandable>{body}</blockquote>"
+    body = "\n".join(f"{i}. {escape(t)}" for i, t in enumerate(items, 1))
+    return f"✍️ <b>Свои вопросы людей:</b>\n<blockquote expandable>{body}</blockquote>"
 
 
 def to_csv(anonymous):
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";")
     head = ([] if anonymous else ["user_id", "username", "имя"]) + ["дата"] + \
-           [q["q"].splitlines()[0] for q in QUESTIONS]
+           [q["q"].splitlines()[0] for q in QUESTIONS] + ["Свой вопрос"]
     writer.writerow(head)
     for i, r in enumerate(responses, 1):
         row = [] if anonymous else [r["user_id"], r["username"], r["name"]]
@@ -277,6 +297,7 @@ def to_csv(anonymous):
             elif q["type"] == "multi":
                 value = ", ".join(label(q["id"], v) for v in value or [])
             row.append(value)
+        row.append(r["answers"].get("custom", ""))
         writer.writerow(row)
     return buffer.getvalue().encode("utf-8-sig")
 
@@ -293,7 +314,7 @@ def to_xlsx(anonymous):
     ws = wb.active
     ws.title = "Ответы"
     head = ([] if anonymous else ["user_id", "username", "Имя"]) + ["Дата"] + \
-           [q["q"].replace("Самое важное 🙌\n", "").splitlines()[0] for q in QUESTIONS]
+           [q["q"].splitlines()[0] for q in QUESTIONS] + ["Свой вопрос"]
     ws.append(head)
     for r in responses:
         row = [] if anonymous else [r["user_id"], "@" + r["username"] if r["username"] else "", r["name"]]
@@ -305,11 +326,12 @@ def to_xlsx(anonymous):
             elif q["type"] == "multi":
                 value = ", ".join(label(q["id"], v) for v in value or [])
             row.append(value)
+        row.append(r["answers"].get("custom", ""))
         ws.append(row)
     for cell in ws[1]:
         cell.font, cell.fill, cell.alignment = head_font, head_fill, wrap
     for col in ws.columns:
-        ws.column_dimensions[col[0].column_letter].width = 45 if "вопросы" in str(col[0].value) else 22
+        ws.column_dimensions[col[0].column_letter].width = 45 if "вопрос" in str(col[0].value).lower() else 22
         for cell in col[1:]:
             cell.alignment = wrap
     ws.freeze_panes = "A2"
@@ -328,14 +350,10 @@ def to_xlsx(anonymous):
         cell.font, cell.fill = head_font, head_fill
     st.column_dimensions["A"].width, st.column_dimensions["B"].width = 60, 35
 
-    qs = wb.create_sheet("Вопросы людей")
+    qs = wb.create_sheet("Свои вопросы")
     qs.append(["№", "Вопрос"])
-    number = 0
-    for r in responses:
-        for line in r["answers"].get("questions", "").splitlines():
-            if line.strip():
-                number += 1
-                qs.append([number, line.strip()])
+    for number, question in enumerate(all_custom(), 1):
+        qs.append([number, question])
     for cell in qs[1]:
         cell.font, cell.fill = head_font, head_fill
     qs.column_dimensions["B"].width = 90
@@ -345,5 +363,15 @@ def to_xlsx(anonymous):
     return buffer.getvalue()
 
 
+def all_custom():
+    return [r["answers"]["custom"] for r in responses if r["answers"].get("custom")]
+
+
 def all_questions():
-    return [line.strip() for r in responses for line in r["answers"].get("questions", "").splitlines() if line.strip()]
+    """Для сводки ИИ: выбранные готовые вопросы (с количеством) и свои вопросы людей."""
+    counts = {}
+    for r in responses:
+        for key in r["answers"].get("questions", []):
+            counts[key] = counts.get(key, 0) + 1
+    picked = [f"{label('questions', k)} — выбрали {n} чел." for k, n in counts.items()]
+    return picked + [f"Свой вопрос: {q}" for q in all_custom()]

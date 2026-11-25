@@ -213,7 +213,7 @@ async def send_research_excel(bot: Bot, chat_id, anonymous):
         return
     name = "survey_anon.xlsx" if anonymous else "survey_full.xlsx"
     caption = ("Без имён и юзернеймов — можно положить в docs/survey/ для сдачи" if anonymous
-               else f"Все ответы: {len(research.responses)} чел. Листы: «Ответы», «Статистика», «Вопросы людей»")
+               else f"Все ответы: {len(research.responses)} чел. Листы: «Ответы», «Статистика», «Свои вопросы»")
     await bot.send_document(chat_id, BufferedInputFile(research.to_xlsx(anonymous), name), caption=caption)
 
 
