@@ -25,6 +25,7 @@ import keyboards
 import knowledge
 import llm
 import privacy
+import research
 import roles
 import survey
 from config import BOT_TOKEN
@@ -70,6 +71,9 @@ async def route_by_role(handler, message: Message, data):
     text = message.text or ""
     is_command = text.startswith("/")
 
+    if user_id in research.waiting_text and text and not is_command:  # ответ на вопрос опроса
+        await research.on_text(message, message.bot)
+        return
     if admin.is_admin(user_id) and text == admin.BTN_BACK_ADMIN:
         await admin.show_panel(message)
         return
@@ -110,6 +114,10 @@ async def start(message: Message):
     user_id = message.from_user.id
     handoff.waiting_text.discard(user_id)
     await admin.set_commands_for(message.bot, user_id)
+    payload = message.text.split(maxsplit=1)[1] if " " in message.text else ""
+    if payload == "survey":  # пришёл по ссылке на опрос
+        await research.start(message)
+        return
     role = role_of(user_id)
     if role == "admin":
         await admin.show_panel(message)
@@ -281,6 +289,7 @@ async def main():
     dp.include_router(admin.router)
     dp.include_router(handoff.router)
     dp.include_router(survey.router)
+    dp.include_router(research.router)
     dp.include_router(client_router)
     await admin.sync_all_commands(bot)
     try:  # описание бота, которое видно до нажатия «Старт»

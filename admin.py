@@ -4,12 +4,13 @@ from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (BufferedInputFile, BotCommand, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery,
+from aiogram.types import (BufferedInputFile, BotCommand, CopyTextButton, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery,
                            KeyboardButton, KeyboardButtonRequestUsers, Message, ReplyKeyboardMarkup)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import clients
 import handoff
+import research
 import keyboards
 import roles
 
@@ -20,6 +21,7 @@ BTN_ADD_LAWYER = "➕ Добавить юриста"
 BTN_ADD_ADMIN = "➕ Добавить админа"
 BTN_REPORT = "📊 Отчёт"
 BTN_CLIENTS = "📇 Клиенты"
+BTN_RESEARCH = "📝 Опрос"
 BTN_CLIENT_MODE = "🧪 Режим клиента"
 BTN_ADMIN_HELP = "❓ Помощь админа"
 BTN_BACK_ADMIN = "🔙 Вернуться в админку"
@@ -35,6 +37,7 @@ ADMIN_HELP = (
     "(или отправьте команду с ID: /add_lawyer 123456789)\n"
     "📇 <b>Клиенты</b> — кто обращался к юристам: имя, @username, ID, телефон + выгрузка в Excel\n"
     "📊 <b>Отчёт</b> — сводка по заявкам и оценкам\n"
+    "📝 <b>Опрос</b> — ссылка на опрос аудитории, статистика ответов и выгрузка\n"
     "🧪 <b>Режим клиента</b> — посмотреть бота глазами клиента, вернуться — «🔙 Вернуться в админку»\n\n"
     "<blockquote>Новый юрист сразу получает своё меню. Если он ещё не запускал бота — "
     "попросите его нажать /start.</blockquote>"
@@ -59,6 +62,7 @@ ADMIN_COMMANDS = [
     BotCommand(command="team", description="Юристы и админы"),
     BotCommand(command="report", description="Отчёт"),
     BotCommand(command="clients", description="Клиенты юристов"),
+    BotCommand(command="research", description="Опрос аудитории"),
     BotCommand(command="add_lawyer", description="Добавить юриста по ID"),
     BotCommand(command="remove_lawyer", description="Убрать юриста по ID"),
     BotCommand(command="add_admin", description="Добавить админа по ID"),
@@ -80,7 +84,8 @@ def admin_keyboard():
                  request_id=REQUEST_LAWYER, user_is_bot=False, max_quantity=1)),
              KeyboardButton(text=BTN_ADD_ADMIN, request_users=KeyboardButtonRequestUsers(
                  request_id=REQUEST_ADMIN, user_is_bot=False, max_quantity=1))],
-            [KeyboardButton(text=BTN_CLIENT_MODE), KeyboardButton(text=BTN_ADMIN_HELP)],
+            [KeyboardButton(text=BTN_RESEARCH), KeyboardButton(text=BTN_CLIENT_MODE)],
+            [KeyboardButton(text=BTN_ADMIN_HELP)],
         ],
         resize_keyboard=True, is_persistent=True, input_field_placeholder="Панель админа",
     )
@@ -139,6 +144,8 @@ async def admin_message(message: Message, bot: Bot):
     text = message.text or ""
     if text == BTN_TEAM:
         await show_team(message)
+    elif text == BTN_RESEARCH:
+        await show_research(message, bot)
     elif text == BTN_CLIENTS:
         await show_clients(message)
     elif text == BTN_REPORT:
@@ -167,6 +174,32 @@ async def client_command(message: Message):
 @router.message(Command("team"), F.func(lambda m: is_admin(m.from_user.id)))
 async def team_command(message: Message):
     await show_team(message)
+
+
+@router.message(Command("research"), F.func(lambda m: is_admin(m.from_user.id)))
+async def research_command(message: Message, bot: Bot):
+    await show_research(message, bot)
+
+
+async def show_research(message: Message, bot: Bot):
+    me = await bot.get_me()
+    link = f"https://t.me/{me.username}?start=survey"
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📋 Скопировать ссылку", copy_text=CopyTextButton(text=link))
+    kb.button(text="👀 Открыть опрос", url=link)
+    kb.adjust(1)
+    await message.answer(f"🔗 <b>Ссылка на опрос:</b>\n{link}\n\nОтправь её друзьям и одногруппникам — "
+                         "по ней сразу откроется опрос, без регистрации.", reply_markup=kb.as_markup(),
+                         disable_web_page_preview=True)
+    await message.answer(research.stats_text())
+    questions = research.questions_text()
+    if questions:
+        await message.answer(questions)
+    if research.responses:
+        await message.answer_document(BufferedInputFile(research.to_csv(anonymous=False), "survey_full.csv"),
+                                      caption="Все ответы с юзернеймами — только для тебя")
+        await message.answer_document(BufferedInputFile(research.to_csv(anonymous=True), "survey_anon.csv"),
+                                      caption="Обезличенные ответы — можно положить в docs/survey/ для сдачи")
 
 
 @router.message(Command("clients"), F.func(lambda m: is_admin(m.from_user.id)))
