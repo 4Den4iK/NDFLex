@@ -4,7 +4,7 @@ from html import escape
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (BufferedInputFile, BotCommand, CopyTextButton, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery,
+from aiogram.types import (FSInputFile, BufferedInputFile, BotCommand, CopyTextButton, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery,
                            KeyboardButton, KeyboardButtonRequestUsers, Message, ReplyKeyboardMarkup)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -185,15 +185,30 @@ async def research_command(message: Message, bot: Bot):
     await show_research(message, bot)
 
 
+INVITE = (
+    "💸 <b>Государство может быть должно тебе денег</b>\n\n"
+    "Многие студенты и молодые ребята не знают, что можно вернуть 13% за учёбу, курсы, врачей "
+    "и спорт — или получить выплаты, о которых никто не рассказывал.\n\n"
+    "Мы делаем <b>НДФЛекс</b> — бота, который находит такие деньги за пару минут. "
+    "Помоги нам сделать его полезным: пройди короткий опрос.\n\n"
+    "⏱ <b>9 вопросов · меньше минуты · всё кнопками</b>"
+)
+
+
 async def show_research(message: Message, bot: Bot):
     me = await bot.get_me()
     link = f"https://t.me/{me.username}?start=survey"
+    invite = InlineKeyboardBuilder()
+    invite.button(text="📝 Пройти опрос", url=link)
+    try:  # карточка для пересылки: картинка + текст + одна кнопка
+        await message.answer_photo(FSInputFile("welcome.jpg"), caption=INVITE, reply_markup=invite.as_markup())
+    except Exception:
+        await message.answer(INVITE, reply_markup=invite.as_markup())
     kb = InlineKeyboardBuilder()
     kb.button(text="📋 Скопировать ссылку", copy_text=CopyTextButton(text=link))
-    kb.button(text="👀 Открыть опрос", url=link)
-    kb.adjust(1)
-    await message.answer(f"🔗 <b>Ссылка на опрос:</b>\n{link}\n\nОтправь её друзьям и одногруппникам — "
-                         "по ней сразу откроется опрос, без регистрации.", reply_markup=kb.as_markup(),
+    await message.answer("👆 <b>Перешли это сообщение</b> в группы и друзьям — кнопка «Пройти опрос» "
+                         "работает и в пересланном сообщении.\n\n"
+                         f"Или отправь просто ссылку: {link}", reply_markup=kb.as_markup(),
                          disable_web_page_preview=True)
     await message.answer(research.stats_text(), reply_markup=research_menu())
 
@@ -203,6 +218,7 @@ def research_menu():
     kb.button(text="📊 Excel со всеми ответами", callback_data="adm:rx:full")
     kb.button(text="🧠 Сводка ИИ по вопросам людей", callback_data="adm:rx:ai")
     kb.button(text="🕶 Обезличенный Excel для сдачи", callback_data="adm:rx:anon")
+    kb.button(text="🗑 Очистить все ответы", callback_data="adm:rx:clear_ask")
     kb.adjust(1)
     return kb.as_markup()
 
@@ -237,6 +253,25 @@ async def send_research_ai(bot: Bot, chat_id):
 @router.callback_query(F.data.startswith("adm:rx:"), F.func(lambda c: is_admin(c.from_user.id)))
 async def research_buttons(call: CallbackQuery, bot: Bot):
     action = call.data.split(":")[2]
+    if action == "clear_ask":
+        confirm = InlineKeyboardBuilder()
+        confirm.button(text=f"Да, удалить {len(research.responses)} ответ(ов)", callback_data="adm:rx:clear")
+        confirm.button(text="Нет", callback_data="adm:rx:keep")
+        confirm.adjust(1)
+        await call.message.answer("🗑 Удалить все ответы опроса? Это нельзя отменить. "
+                                  "Если нужно — сначала скачай Excel.", reply_markup=confirm.as_markup())
+        await call.answer()
+        return
+    if action == "clear":
+        count = len(research.responses)
+        research.clear()
+        await call.message.edit_text(f"🗑 Удалено ответов: {count}. Опрос начинается с чистого листа.")
+        await call.answer()
+        return
+    if action == "keep":
+        await call.message.edit_text("Ок, ответы на месте.")
+        await call.answer()
+        return
     await call.answer("Готовлю…")
     if action == "ai":
         await send_research_ai(bot, call.from_user.id)

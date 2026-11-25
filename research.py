@@ -4,6 +4,7 @@
 Ответы — в research.json (в Git не попадает: там юзернеймы). Для отчёта есть обезличенная выгрузка.
 """
 import csv
+import re
 import io
 import json
 import time
@@ -54,6 +55,34 @@ QUESTIONS = [
      "opts": [("tg", "💬 Telegram-бот"), ("app", "📱 Приложение"), ("site", "🌐 Сайт"), ("any", "🤷 Без разницы")], "rows": [2, 2]},
 ]
 BY_ID = {q["id"]: q for q in QUESTIONS}
+
+SHORT = {"age": "Возраст", "status": "Чем занимаются", "got": "Получали вычет или выплату",
+         "paid": "За что платили за 3 года", "barrier": "Что мешает вернуть деньги",
+         "questions": "Что спросили бы у бота", "lawyer": "Доверили бы юристу за комиссию",
+         "fee": "Честная комиссия", "format": "Где удобнее пользоваться"}
+SECTIONS = [("👥 Кто ответил", ["age", "status"]),
+            ("💸 Опыт с деньгами от государства", ["got", "paid", "barrier"]),
+            ("💬 Что важно людям", ["questions"]),
+            ("⚖️ Юрист и формат", ["lawyer", "fee", "format"])]
+
+
+def plain(text):
+    """Подпись без эмодзи в начале — для статистики и Excel."""
+    return re.sub(r"^[^\wЁё%]+", "", text).strip()
+
+
+def answered(qid):
+    """Сколько человек вообще отвечали на вопрос (на «комиссию» отвечают не все)."""
+    return sum(1 for r in responses if r["answers"].get(qid))
+
+
+def counts_for(qid):
+    counts = {}
+    for r in responses:
+        value = r["answers"].get(qid)
+        for key in (value if isinstance(value, list) else [value] if value else []):
+            counts[key] = counts.get(key, 0) + 1
+    return counts
 
 sessions = {}        # user_id → {"answers": {}, "step": int, "msg": message_id}
 waiting_text = set() # ждём текстовый ответ
@@ -231,12 +260,15 @@ async def finish(bot: Bot, user_id):
     responses.append({"user_id": user_id, "username": chat.username or "", "name": chat.full_name,
                       "time": time.time(), "answers": s["answers"]})
     save()
-    await bot.edit_message_text("📝 <b>Опрос НДФЛекса</b>\n▰▰▰▰▰▰▰▰▰\n\n✅ Пройден", chat_id=user_id,
+    await bot.edit_message_text("📝 <b>Опрос НДФЛекса</b>\n▰▰▰▰▰▰▰▰▰\n\n✅ <b>Опрос пройден</b>", chat_id=user_id,
                                 message_id=s["msg"])
+    text = ("🎉 <b>Готово, спасибо!</b>\n\n"
+            "Твои ответы помогут сделать НДФЛекс полезнее для студентов и молодых ребят.\n\n"
+            "<blockquote>На этом всё — опрос закончен ✨</blockquote>\n\n"
+            "<i>Если интересно — можешь заглянуть в самого бота: он подскажет, какие вычеты "
+            "и выплаты положены тебе. Это уже по желанию 🙂</i>")
     kb = InlineKeyboardBuilder()
-    kb.button(text="🧭 Узнать, что положено мне", callback_data="survey:start")
-    text = ("🎉 <b>Спасибо!</b> Ты помог сделать НДФЛекс лучше.\n\n"
-            "А теперь проверь себя: за 5 вопросов покажу, какие вычеты и выплаты положены именно тебе 👇")
+    kb.button(text="Заглянуть в бота →", callback_data="survey:start")
     try:
         await bot.send_message(user_id, text, reply_markup=kb.as_markup(), message_effect_id=CONFETTI_EFFECT)
     except Exception:
@@ -249,27 +281,35 @@ def label(qid, key):
     return dict(BY_ID[qid]["opts"]).get(key, key)
 
 
+def bar(n, total, width=8):
+    filled = round(n / total * width) if total else 0
+    return "█" * filled + "░" * (width - filled)
+
+
 def stats_text():
     if not responses:
-        return "📝 Пока никто не прошёл опрос. Отправь ссылку друзьям 👇"
+        return "📝 <b>Опрос</b>\n\nПока никто не ответил. Перешли приглашение выше в группы и друзьям 👆"
     total = len(responses)
-    lines = [f"📝 <b>Опрос: {total} ответ(ов)</b>"]
-    for q in QUESTIONS:
-        if q["type"] == "text":
-            continue
-        counts = {}
-        for r in responses:
-            value = r["answers"].get(q["id"])
-            for key in (value if isinstance(value, list) else [value] if value else []):
-                counts[key] = counts.get(key, 0) + 1
-        if not counts:
-            continue
-        lines.append(f"\n<b>{escape(q['q'].splitlines()[0])}</b>")
-        for key, label_ in q["opts"]:
-            n = counts.get(key, 0)
-            if n:
-                bar = "▇" * max(1, round(n / total * 10))
-                lines.append(f"{bar} {escape(label_)} — {n} ({round(n / total * 100)}%)")
+    last = max(r["time"] for r in responses)
+    lines = [f"📝 <b>Опрос · {total} чел.</b>", f"<i>Последний ответ: {msk(last)}</i>"]
+    for title, ids in SECTIONS:
+        lines.append(f"\n<b>{title}</b>")
+        for qid in ids:
+            counts = counts_for(qid)
+            if not counts:
+                continue
+            multi = BY_ID[qid]["type"] == "multi"
+            base = answered(qid)
+            note = " <i>(можно несколько)</i>" if multi else ""
+            if base < total:
+                note += f" <i>· ответили {base} из {total}</i>"
+            lines.append(f"\n<u>{SHORT[qid]}</u>{note}")
+            rows = sorted(BY_ID[qid]["opts"], key=lambda o: -counts.get(o[0], 0))
+            for key, text in rows:
+                n = counts.get(key, 0)
+                if n:
+                    lines.append(f"<code>{bar(n, base)}</code> <b>{round(n / base * 100)}%</b> · "
+                                 f"{escape(plain(text))} <i>({n})</i>")
     return "\n".join(lines)
 
 
@@ -303,64 +343,120 @@ def to_csv(anonymous):
 
 
 def to_xlsx(anonymous):
-    """Excel: лист «Ответы» (по человеку в строке), «Статистика» и «Вопросы людей»."""
+    """Красивый Excel: «Ответы», «Статистика» (с полосками в ячейках), «Свои вопросы»."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.formatting.rule import DataBarRule
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-    head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2BB673")
+    GREEN, MINT, LIGHT, GRAY = "1FA971", "D8F3E8", "F4FBF8", "6B7280"
+    title_font = Font(bold=True, size=16, color=GREEN)
+    head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor=GREEN)
+    zebra = PatternFill("solid", fgColor=LIGHT)
+    border = Border(bottom=Side(style="thin", color=MINT))
     wrap = Alignment(wrap_text=True, vertical="top")
+    center = Alignment(horizontal="center", vertical="center")
+    total = len(responses)
+    stamp = msk(time.time())
+
+    def title(ws, text, cols):
+        ws["A1"] = text
+        ws["A1"].font = title_font
+        ws["A2"] = f"Ответов: {total} · выгрузка {stamp}" + (" · обезличено" if anonymous else "")
+        ws["A2"].font = Font(italic=True, color=GRAY)
+        ws.row_dimensions[1].height = 26
+
+    def header(ws, row, values):
+        for col, value in enumerate(values, 1):
+            cell = ws.cell(row=row, column=col, value=value)
+            cell.font, cell.fill = head_font, head_fill
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        ws.row_dimensions[row].height = 32
+
     wb = Workbook()
 
+    # --- Ответы: человек в строке
     ws = wb.active
     ws.title = "Ответы"
-    head = ([] if anonymous else ["user_id", "username", "Имя"]) + ["Дата"] + \
-           [q["q"].splitlines()[0] for q in QUESTIONS] + ["Свой вопрос"]
-    ws.append(head)
-    for r in responses:
-        row = [] if anonymous else [r["user_id"], "@" + r["username"] if r["username"] else "", r["name"]]
+    cols = ([] if anonymous else ["ID", "Username", "Имя"]) + ["Дата"] + [SHORT[q["id"]] for q in QUESTIONS] + ["Свой вопрос"]
+    title(ws, "НДФЛекс — ответы на опрос", len(cols))
+    header(ws, 4, cols)
+    for i, r in enumerate(sorted(responses, key=lambda r: r["time"]), 0):
+        row = [] if anonymous else [r["user_id"], "@" + r["username"] if r["username"] else "—", r["name"]]
         row.append(msk(r["time"]))
         for q in QUESTIONS:
             value = r["answers"].get(q["id"], "")
             if q["type"] == "one" and value:
-                value = label(q["id"], value)
+                value = plain(label(q["id"], value))
             elif q["type"] == "multi":
-                value = ", ".join(label(q["id"], v) for v in value or [])
-            row.append(value)
-        row.append(r["answers"].get("custom", ""))
+                value = "\n".join("• " + plain(label(q["id"], v)) for v in value or [])
+            row.append(value or "—")
+        row.append(r["answers"].get("custom", "—"))
         ws.append(row)
-    for cell in ws[1]:
-        cell.font, cell.fill, cell.alignment = head_font, head_fill, wrap
-    for col in ws.columns:
-        ws.column_dimensions[col[0].column_letter].width = 45 if "вопрос" in str(col[0].value).lower() else 22
-        for cell in col[1:]:
-            cell.alignment = wrap
-    ws.freeze_panes = "A2"
+        for cell in ws[ws.max_row]:
+            cell.alignment, cell.border = wrap, border
+            if i % 2:
+                cell.fill = zebra
+    widths = {"ID": 12, "Username": 18, "Имя": 20, "Дата": 17, "Свой вопрос": 40}
+    for col, name in enumerate(cols, 1):
+        letter = ws.cell(row=4, column=col).column_letter
+        ws.column_dimensions[letter].width = widths.get(name, 30 if name in ("Что спросили бы у бота", "Что мешает вернуть деньги", "За что платили за 3 года") else 20)
+    ws.freeze_panes = ws.cell(row=5, column=(4 if not anonymous else 2))
+    if total:
+        ws.auto_filter.ref = f"A4:{ws.cell(row=4, column=len(cols)).column_letter}{ws.max_row}"
 
+    # --- Статистика: блоки по вопросам, полоски в ячейках
     st = wb.create_sheet("Статистика")
-    st.append(["Вопрос", "Ответ", "Человек", "%"])
-    total = len(responses) or 1
-    for q in QUESTIONS:
-        if q["type"] == "text":
-            continue
-        for key, text in q["opts"]:
-            n = sum(1 for r in responses if key == r["answers"].get(q["id"])
-                    or key in (r["answers"].get(q["id"]) if isinstance(r["answers"].get(q["id"]), list) else []))
-            st.append([q["q"].splitlines()[0], text, n, round(n / total * 100)])
-    for cell in st[1]:
-        cell.font, cell.fill = head_font, head_fill
-    st.column_dimensions["A"].width, st.column_dimensions["B"].width = 60, 35
+    title(st, "НДФЛекс — итоги опроса", 4)
+    row = 4
+    for section, ids in SECTIONS:
+        st.cell(row=row, column=1, value=section).font = Font(bold=True, size=13, color=GREEN)
+        row += 1
+        for qid in ids:
+            q = BY_ID[qid]
+            note = " (можно несколько ответов)" if q["type"] == "multi" else ""
+            header(st, row, [SHORT[qid] + note, "Человек", "Доля"])
+            row += 1
+            first = row
+            counts = counts_for(qid)
+            for key, text in sorted(q["opts"], key=lambda o: -counts.get(o[0], 0)):
+                n = counts.get(key, 0)
+                st.cell(row=row, column=1, value=plain(text)).border = border
+                st.cell(row=row, column=2, value=n).alignment = center
+                base = answered(qid)
+                share = st.cell(row=row, column=3, value=(n / base) if base else 0)
+                share.number_format, share.alignment = "0%", center
+                row += 1
+            st.conditional_formatting.add(f"C{first}:C{row - 1}",
+                                          DataBarRule(start_type="num", start_value=0, end_type="num",
+                                                      end_value=1, color="5CC9A0"))
+            row += 1
+        row += 1
+    st.column_dimensions["A"].width, st.column_dimensions["B"].width, st.column_dimensions["C"].width = 48, 11, 26
 
+    # --- Свои вопросы
     qs = wb.create_sheet("Свои вопросы")
-    qs.append(["№", "Вопрос"])
+    title(qs, "НДФЛекс — свои вопросы людей", 2)
+    header(qs, 4, ["№", "Вопрос"])
     for number, question in enumerate(all_custom(), 1):
         qs.append([number, question])
-    for cell in qs[1]:
-        cell.font, cell.fill = head_font, head_fill
-    qs.column_dimensions["B"].width = 90
+        qs.cell(row=qs.max_row, column=2).alignment = wrap
+        if number % 2 == 0:
+            for cell in qs[qs.max_row]:
+                cell.fill = zebra
+    qs.column_dimensions["A"].width, qs.column_dimensions["B"].width = 6, 90
 
+    for sheet in wb.worksheets:
+        sheet.sheet_view.showGridLines = False
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
+
+
+def clear():
+    responses.clear()
+    sessions.clear()
+    waiting_text.clear()
+    save()
 
 
 def all_custom():
