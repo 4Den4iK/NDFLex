@@ -113,3 +113,29 @@ async def summarize(transcript, profile=""):
     except Exception as error:
         logging.warning("DeepSeek недоступен для сводки: %s", error)
         return None
+
+
+SURVEY_RULES = """Ты аналитик продукта. Тебе дают вопросы, которые реальные люди задали бы боту про налоговые
+вычеты и выплаты, и список тем, которые уже есть в базе знаний бота.
+Сделай сводку по-русски, до 200 слов, только HTML-теги <b> и <i>, списки строками с «• », без markdown.
+Структура:
+<b>Главные темы:</b> 3–6 тем, у каждой — сколько вопросов примерно о ней
+<b>Уже покрыто базой:</b> какие темы бот уже знает
+<b>Пробелы:</b> о чём спрашивают, но в базе этого нет
+<b>Что добавить в базу:</b> 3–5 конкретных новых записей «вопрос — о чём ответ»
+Опирайся только на присланные вопросы, ничего не выдумывай."""
+
+
+async def summarize_survey(questions, kb_titles):
+    """Сводка по вопросам из опроса. Возвращает текст или None."""
+    user = ("Темы в базе знаний:\n" + "\n".join(f"- {t}" for t in kb_titles) +
+            "\n\nВопросы людей:\n" + "\n".join(f"- {q}" for q in questions))
+    try:
+        response = await client.chat.completions.create(
+            model=DEEPSEEK_MODEL,
+            messages=[{"role": "system", "content": SURVEY_RULES}, {"role": "user", "content": user[:15000]}],
+        )
+        return response.choices[0].message.content
+    except Exception as error:
+        logging.warning("DeepSeek недоступен для сводки опроса: %s", error)
+        return None

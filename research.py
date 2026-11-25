@@ -7,6 +7,8 @@ import csv
 import io
 import json
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from html import escape
 from pathlib import Path
 
@@ -53,6 +55,11 @@ BY_ID = {q["id"]: q for q in QUESTIONS}
 
 sessions = {}        # user_id → {"answers": {}, "step": int, "msg": message_id}
 waiting_text = set() # ждём текстовый ответ
+
+
+def msk(ts):
+    """Дата по Москве — сервер может жить в другом часовом поясе."""
+    return datetime.fromtimestamp(ts, ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M")
 
 
 def load():
@@ -262,7 +269,7 @@ def to_csv(anonymous):
     writer.writerow(head)
     for i, r in enumerate(responses, 1):
         row = [] if anonymous else [r["user_id"], r["username"], r["name"]]
-        row.append(time.strftime("%d.%m.%Y %H:%M", time.localtime(r["time"])))
+        row.append(msk(r["time"]))
         for q in QUESTIONS:
             value = r["answers"].get(q["id"], "")
             if q["type"] == "one" and value:
@@ -272,3 +279,71 @@ def to_csv(anonymous):
             row.append(value)
         writer.writerow(row)
     return buffer.getvalue().encode("utf-8-sig")
+
+
+def to_xlsx(anonymous):
+    """Excel: лист «Ответы» (по человеку в строке), «Статистика» и «Вопросы людей»."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="2BB673")
+    wrap = Alignment(wrap_text=True, vertical="top")
+    wb = Workbook()
+
+    ws = wb.active
+    ws.title = "Ответы"
+    head = ([] if anonymous else ["user_id", "username", "Имя"]) + ["Дата"] + \
+           [q["q"].replace("Самое важное 🙌\n", "").splitlines()[0] for q in QUESTIONS]
+    ws.append(head)
+    for r in responses:
+        row = [] if anonymous else [r["user_id"], "@" + r["username"] if r["username"] else "", r["name"]]
+        row.append(msk(r["time"]))
+        for q in QUESTIONS:
+            value = r["answers"].get(q["id"], "")
+            if q["type"] == "one" and value:
+                value = label(q["id"], value)
+            elif q["type"] == "multi":
+                value = ", ".join(label(q["id"], v) for v in value or [])
+            row.append(value)
+        ws.append(row)
+    for cell in ws[1]:
+        cell.font, cell.fill, cell.alignment = head_font, head_fill, wrap
+    for col in ws.columns:
+        ws.column_dimensions[col[0].column_letter].width = 45 if "вопросы" in str(col[0].value) else 22
+        for cell in col[1:]:
+            cell.alignment = wrap
+    ws.freeze_panes = "A2"
+
+    st = wb.create_sheet("Статистика")
+    st.append(["Вопрос", "Ответ", "Человек", "%"])
+    total = len(responses) or 1
+    for q in QUESTIONS:
+        if q["type"] == "text":
+            continue
+        for key, text in q["opts"]:
+            n = sum(1 for r in responses if key == r["answers"].get(q["id"])
+                    or key in (r["answers"].get(q["id"]) if isinstance(r["answers"].get(q["id"]), list) else []))
+            st.append([q["q"].splitlines()[0], text, n, round(n / total * 100)])
+    for cell in st[1]:
+        cell.font, cell.fill = head_font, head_fill
+    st.column_dimensions["A"].width, st.column_dimensions["B"].width = 60, 35
+
+    qs = wb.create_sheet("Вопросы людей")
+    qs.append(["№", "Вопрос"])
+    number = 0
+    for r in responses:
+        for line in r["answers"].get("questions", "").splitlines():
+            if line.strip():
+                number += 1
+                qs.append([number, line.strip()])
+    for cell in qs[1]:
+        cell.font, cell.fill = head_font, head_fill
+    qs.column_dimensions["B"].width = 90
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+def all_questions():
+    return [line.strip() for r in responses for line in r["answers"].get("questions", "").splitlines() if line.strip()]

@@ -10,6 +10,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import clients
 import handoff
+import knowledge
+import llm
 import research
 import keyboards
 import roles
@@ -62,7 +64,9 @@ ADMIN_COMMANDS = [
     BotCommand(command="team", description="Юристы и админы"),
     BotCommand(command="report", description="Отчёт"),
     BotCommand(command="clients", description="Клиенты юристов"),
-    BotCommand(command="research", description="Опрос аудитории"),
+    BotCommand(command="research", description="Опрос: ссылка и статистика"),
+    BotCommand(command="research_excel", description="Опрос: Excel со всеми ответами"),
+    BotCommand(command="research_ai", description="Опрос: сводка ИИ по вопросам"),
     BotCommand(command="add_lawyer", description="Добавить юриста по ID"),
     BotCommand(command="remove_lawyer", description="Убрать юриста по ID"),
     BotCommand(command="add_admin", description="Добавить админа по ID"),
@@ -191,15 +195,63 @@ async def show_research(message: Message, bot: Bot):
     await message.answer(f"🔗 <b>Ссылка на опрос:</b>\n{link}\n\nОтправь её друзьям и одногруппникам — "
                          "по ней сразу откроется опрос, без регистрации.", reply_markup=kb.as_markup(),
                          disable_web_page_preview=True)
-    await message.answer(research.stats_text())
-    questions = research.questions_text()
-    if questions:
-        await message.answer(questions)
-    if research.responses:
-        await message.answer_document(BufferedInputFile(research.to_csv(anonymous=False), "survey_full.csv"),
-                                      caption="Все ответы с юзернеймами — только для тебя")
-        await message.answer_document(BufferedInputFile(research.to_csv(anonymous=True), "survey_anon.csv"),
-                                      caption="Обезличенные ответы — можно положить в docs/survey/ для сдачи")
+    await message.answer(research.stats_text(), reply_markup=research_menu())
+
+
+def research_menu():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📊 Excel со всеми ответами", callback_data="adm:rx:full")
+    kb.button(text="🧠 Сводка ИИ по вопросам людей", callback_data="adm:rx:ai")
+    kb.button(text="🕶 Обезличенный Excel для сдачи", callback_data="adm:rx:anon")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+async def send_research_excel(bot: Bot, chat_id, anonymous):
+    if not research.responses:
+        await bot.send_message(chat_id, "Пока нет ответов.")
+        return
+    name = "survey_anon.xlsx" if anonymous else "survey_full.xlsx"
+    caption = ("Без имён и юзернеймов — можно положить в docs/survey/ для сдачи" if anonymous
+               else f"Все ответы: {len(research.responses)} чел. Листы: «Ответы», «Статистика», «Вопросы людей»")
+    await bot.send_document(chat_id, BufferedInputFile(research.to_xlsx(anonymous), name), caption=caption)
+
+
+async def send_research_ai(bot: Bot, chat_id):
+    questions = research.all_questions()
+    if not questions:
+        await bot.send_message(chat_id, "Пока нет вопросов от людей — нужна хотя бы пара ответов.")
+        return
+    await bot.send_chat_action(chat_id, "typing")
+    summary = await llm.summarize_survey(questions, [i["title"] for i in knowledge.KNOWLEDGE])
+    if not summary:
+        await bot.send_message(chat_id, "ИИ сейчас недоступен — попробуй чуть позже. Сами вопросы есть в Excel.")
+        return
+    text = f"🧠 <b>Сводка по {len(questions)} вопросам людей</b>\n<i>Сделана ИИ — проверь перед правкой базы.</i>\n\n{summary}"
+    try:
+        await bot.send_message(chat_id, text)
+    except Exception:
+        await bot.send_message(chat_id, text, parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("adm:rx:"), F.func(lambda c: is_admin(c.from_user.id)))
+async def research_buttons(call: CallbackQuery, bot: Bot):
+    action = call.data.split(":")[2]
+    await call.answer("Готовлю…")
+    if action == "ai":
+        await send_research_ai(bot, call.from_user.id)
+    else:
+        await send_research_excel(bot, call.from_user.id, anonymous=(action == "anon"))
+
+
+@router.message(Command("research_excel"), F.func(lambda m: is_admin(m.from_user.id)))
+async def research_excel_command(message: Message, bot: Bot):
+    await send_research_excel(bot, message.chat.id, anonymous=False)
+
+
+@router.message(Command("research_ai"), F.func(lambda m: is_admin(m.from_user.id)))
+async def research_ai_command(message: Message, bot: Bot):
+    await send_research_ai(bot, message.chat.id)
 
 
 @router.message(Command("clients"), F.func(lambda m: is_admin(m.from_user.id)))

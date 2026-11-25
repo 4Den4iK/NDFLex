@@ -7,9 +7,16 @@ import csv
 import io
 import json
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 CLIENTS_FILE = Path(__file__).parent / "clients.json"
+
+
+def msk(ts):
+    """Дата по Москве — сервер может жить в другом часовом поясе."""
+    return datetime.fromtimestamp(ts, ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y %H:%M")
 
 
 def _load():
@@ -64,6 +71,6 @@ def to_csv():
     writer.writerow(["user_id", "имя", "username", "телефон", "первое обращение", "заявки"])
     for user_id, c in clients.items():
         writer.writerow([user_id, c.get("name", ""), c.get("username", ""), c.get("phone", ""),
-                         time.strftime("%d.%m.%Y %H:%M", time.localtime(c["first_seen"])),
+                         msk(c["first_seen"]),
                          ", ".join(f"#{n}" for n in c.get("tickets", []))])
     return buffer.getvalue().encode("utf-8-sig")  # BOM — чтобы Excel открыл кириллицу
