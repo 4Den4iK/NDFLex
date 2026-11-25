@@ -1,0 +1,287 @@
+"""Админка: своё меню, управление юристами и админами, отчёт, режим клиента для проверки бота."""
+import time
+from html import escape
+
+from aiogram import Bot, F, Router
+from aiogram.filters import Command, CommandObject
+from aiogram.types import (BufferedInputFile, BotCommand, BotCommandScopeChat, BotCommandScopeDefault, CallbackQuery,
+                           KeyboardButton, KeyboardButtonRequestUsers, Message, ReplyKeyboardMarkup)
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+import clients
+import handoff
+import keyboards
+import roles
+
+router = Router()
+
+BTN_TEAM = "👥 Команда"
+BTN_ADD_LAWYER = "➕ Добавить юриста"
+BTN_ADD_ADMIN = "➕ Добавить админа"
+BTN_REPORT = "📊 Отчёт"
+BTN_CLIENTS = "📇 Клиенты"
+BTN_CLIENT_MODE = "🧪 Режим клиента"
+BTN_ADMIN_HELP = "❓ Помощь админа"
+BTN_BACK_ADMIN = "🔙 Вернуться в админку"
+
+REQUEST_LAWYER, REQUEST_ADMIN = 1, 2
+
+client_mode = set()   # админы, которые сейчас смотрят бота глазами клиента
+
+ADMIN_HELP = (
+    "🛠 <b>Панель админа</b>\n\n"
+    "👥 <b>Команда</b> — список юристов и админов, убрать кого-то — кнопкой ❌\n"
+    "➕ <b>Добавить юриста / админа</b> — выберите человека из контактов Telegram "
+    "(или отправьте команду с ID: /add_lawyer 123456789)\n"
+    "📇 <b>Клиенты</b> — кто обращался к юристам: имя, @username, ID, телефон + выгрузка в Excel\n"
+    "📊 <b>Отчёт</b> — сводка по заявкам и оценкам\n"
+    "🧪 <b>Режим клиента</b> — посмотреть бота глазами клиента, вернуться — «🔙 Вернуться в админку»\n\n"
+    "<blockquote>Новый юрист сразу получает своё меню. Если он ещё не запускал бота — "
+    "попросите его нажать /start.</blockquote>"
+)
+
+CLIENT_COMMANDS = [
+    BotCommand(command="start", description="Главное меню"),
+    BotCommand(command="survey", description="Подобрать вычеты и выплаты"),
+    BotCommand(command="help", description="Как это работает"),
+]
+LAWYER_COMMANDS = [
+    BotCommand(command="start", description="Меню юриста"),
+    BotCommand(command="queue", description="Очередь заявок"),
+    BotCommand(command="my", description="Мои заявки"),
+    BotCommand(command="pause", description="Пауза текущей заявки"),
+    BotCommand(command="break", description="Перерыв / вернуться на линию"),
+    BotCommand(command="close", description="Закрыть текущую заявку"),
+    BotCommand(command="help", description="Подсказки"),
+]
+ADMIN_COMMANDS = [
+    BotCommand(command="start", description="Панель админа"),
+    BotCommand(command="team", description="Юристы и админы"),
+    BotCommand(command="report", description="Отчёт"),
+    BotCommand(command="clients", description="Клиенты юристов"),
+    BotCommand(command="add_lawyer", description="Добавить юриста по ID"),
+    BotCommand(command="remove_lawyer", description="Убрать юриста по ID"),
+    BotCommand(command="add_admin", description="Добавить админа по ID"),
+    BotCommand(command="remove_admin", description="Убрать админа по ID"),
+    BotCommand(command="client", description="Режим клиента"),
+    BotCommand(command="help", description="Помощь админа"),
+]
+
+
+def is_admin(user_id):
+    return user_id in roles.load_roles()["admins"]
+
+
+def admin_keyboard():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=BTN_TEAM), KeyboardButton(text=BTN_CLIENTS), KeyboardButton(text=BTN_REPORT)],
+            [KeyboardButton(text=BTN_ADD_LAWYER, request_users=KeyboardButtonRequestUsers(
+                 request_id=REQUEST_LAWYER, user_is_bot=False, max_quantity=1)),
+             KeyboardButton(text=BTN_ADD_ADMIN, request_users=KeyboardButtonRequestUsers(
+                 request_id=REQUEST_ADMIN, user_is_bot=False, max_quantity=1))],
+            [KeyboardButton(text=BTN_CLIENT_MODE), KeyboardButton(text=BTN_ADMIN_HELP)],
+        ],
+        resize_keyboard=True, is_persistent=True, input_field_placeholder="Панель админа",
+    )
+
+
+def client_view_keyboard():
+    """Меню клиента + кнопка возврата — для админа в режиме клиента."""
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=keyboards.BTN_SURVEY), KeyboardButton(text=keyboards.BTN_LAWYER)],
+                  [KeyboardButton(text=keyboards.BTN_HELP), KeyboardButton(text=BTN_BACK_ADMIN)]],
+        resize_keyboard=True, is_persistent=True, input_field_placeholder="Режим клиента: задай вопрос…",
+    )
+
+
+def menu_for(user_id):
+    """Нижнее меню, которое положено этому человеку прямо сейчас."""
+    if is_admin(user_id):
+        return client_view_keyboard() if user_id in client_mode else admin_keyboard()
+    if handoff.is_lawyer(user_id):
+        return handoff.lawyer_kb(user_id)
+    return keyboards.bottom_menu()
+
+
+# ---------- команды в меню Telegram для каждой роли ----------
+
+async def set_commands_for(bot: Bot, user_id):
+    scope = BotCommandScopeChat(chat_id=user_id)
+    try:
+        if is_admin(user_id):
+            await bot.set_my_commands(ADMIN_COMMANDS, scope=scope)
+        elif handoff.is_lawyer(user_id):
+            await bot.set_my_commands(LAWYER_COMMANDS, scope=scope)
+        else:
+            await bot.delete_my_commands(scope=scope)  # вернутся команды клиента по умолчанию
+    except Exception:
+        pass  # человек ещё не запускал бота
+
+
+async def sync_all_commands(bot: Bot):
+    await bot.set_my_commands(CLIENT_COMMANDS, scope=BotCommandScopeDefault())
+    data = roles.load_roles()
+    for user_id in set(data["admins"]) | set(data["lawyers"]):
+        await set_commands_for(bot, user_id)
+
+
+# ---------- приветствие и кнопки ----------
+
+async def show_panel(message: Message):
+    client_mode.discard(message.from_user.id)
+    await set_commands_for(message.bot, message.from_user.id)
+    await message.answer(ADMIN_HELP, reply_markup=admin_keyboard())
+
+
+async def admin_message(message: Message, bot: Bot):
+    """Текст админа в режиме админки (команды обрабатываются отдельно)."""
+    text = message.text or ""
+    if text == BTN_TEAM:
+        await show_team(message)
+    elif text == BTN_CLIENTS:
+        await show_clients(message)
+    elif text == BTN_REPORT:
+        await message.answer(report_text())
+    elif text == BTN_CLIENT_MODE:
+        await enter_client_mode(message)
+    elif text == BTN_ADMIN_HELP:
+        await message.answer(ADMIN_HELP, reply_markup=admin_keyboard())
+    else:
+        await message.answer("Это панель админа — выберите действие кнопкой ниже. "
+                             "Чтобы задать вопрос как клиент, нажмите «🧪 Режим клиента».",
+                             reply_markup=admin_keyboard())
+
+
+async def enter_client_mode(message: Message):
+    client_mode.add(message.from_user.id)
+    await message.answer("🧪 <b>Режим клиента.</b> Бот ведёт себя так, как его видит обычный пользователь.\n"
+                         "Вернуться — «🔙 Вернуться в админку».", reply_markup=client_view_keyboard())
+
+
+@router.message(Command("client"), F.func(lambda m: is_admin(m.from_user.id)))
+async def client_command(message: Message):
+    await enter_client_mode(message)
+
+
+@router.message(Command("team"), F.func(lambda m: is_admin(m.from_user.id)))
+async def team_command(message: Message):
+    await show_team(message)
+
+
+@router.message(Command("clients"), F.func(lambda m: is_admin(m.from_user.id)))
+async def clients_command(message: Message):
+    await show_clients(message)
+
+
+async def show_clients(message: Message):
+    if not clients.clients:
+        await message.answer("📇 Пока никто не обращался к юристам.")
+        return
+    lines = [f"📇 <b>Клиенты юристов: {len(clients.clients)}</b>", ""]
+    recent = sorted(clients.clients.items(), key=lambda kv: kv[1]["first_seen"], reverse=True)[:15]
+    for user_id, c in recent:
+        username = f" @{escape(c['username'])}" if c.get("username") else ""
+        tickets = ", ".join(f"#{n}" for n in c.get("tickets", [])) or "—"
+        lines.append(f"• <b>{escape(c.get('name', ''))}</b>{username}\n"
+                     f"  ID <code>{user_id}</code> · 📱 <code>{escape(c.get('phone', '—'))}</code> · заявки {tickets}")
+    if len(clients.clients) > 15:
+        lines.append(f"\n<i>Показаны последние 15. Полный список — в файле.</i>")
+    await message.answer("\n".join(lines))
+    await message.answer_document(BufferedInputFile(clients.to_csv(), filename="clients.csv"),
+                                  caption="Полный список клиентов — открывается в Excel")
+
+
+@router.message(Command("report"), F.func(lambda m: is_admin(m.from_user.id)))
+async def report_command(message: Message):
+    await message.answer(report_text())
+
+
+async def show_team(message: Message):
+    data = roles.load_roles()
+    lines = ["👥 <b>Команда</b>", "", "<b>Юристы:</b>"]
+    lines += [f"• <code>{i}</code>" + (" ☕" if handoff.on_break(i) else "") for i in data["lawyers"]] or ["• нет"]
+    lines += ["", "<b>Админы:</b>"] + [f"• <code>{i}</code>" for i in data["admins"]]
+    lines.append("\n<i>☕ — юрист на перерыве. Убрать человека — кнопкой ниже.</i>")
+    kb = InlineKeyboardBuilder()
+    for i in data["lawyers"]:
+        kb.button(text=f"❌ Юрист {i}", callback_data=f"adm:rm:lawyers:{i}")
+    for i in data["admins"]:
+        if i != message.from_user.id:
+            kb.button(text=f"❌ Админ {i}", callback_data=f"adm:rm:admins:{i}")
+    kb.adjust(1)
+    await message.answer("\n".join(lines), reply_markup=kb.as_markup())
+
+
+def report_text():
+    """Простая сводка по заявкам. Полный отчёт по журналу событий — следующий шаг (F7)."""
+    tickets = handoff.tickets.values()
+    count = lambda status: sum(1 for t in tickets if t["status"] == status)
+    up = sum(1 for t in tickets if t.get("rating") == "up")
+    down = sum(1 for t in tickets if t.get("rating") == "down")
+    return ("📊 <b>Отчёт по заявкам юристам</b>\n\n"
+            f"Всего: <b>{len(handoff.tickets)}</b>\n"
+            f"⏳ Ждут юриста: {count('waiting')}\n"
+            f"🟢 В работе: {count('active') + count('paused')}\n"
+            f"🔒 Закрыто: {count('closed')}\n"
+            f"👍 Помогли: {up} · 👎 Не помогли: {down}")
+
+
+# ---------- добавление и удаление ----------
+
+async def change_role(bot: Bot, admin_id: int, group: str, user_id: int, add: bool):
+    """Добавляет/убирает юриста или админа и сразу обновляет человеку меню и команды."""
+    reply = lambda text: handoff.safe_send(bot, admin_id, text)
+    if not add and group == "admins" and user_id == admin_id:
+        await reply("Нельзя убрать из админов самого себя.")
+        return
+    changed = roles.add_id(group, user_id) if add else roles.remove_id(group, user_id)
+    who = "Юрист" if group == "lawyers" else "Админ"
+    if not changed:
+        await reply(f"{who} {user_id} {'уже есть в списке' if add else 'не найден'}.")
+        return
+    await reply(f"✅ {who} <code>{user_id}</code> {'добавлен' if add else 'удалён'}.")
+    if group == "lawyers" and not add:
+        await handoff.release_all(bot, user_id)  # его заявки — обратно в очередь
+    await set_commands_for(bot, user_id)
+    if add:
+        text = ADMIN_HELP if group == "admins" else "Вас добавили юристом ⚖️\n\n" + handoff.LAWYER_HELP
+    else:
+        text = f"Вы больше не {'юрист' if group == 'lawyers' else 'админ'} в этом боте."
+    if not await handoff.safe_send(bot, user_id, text, reply_markup=menu_for(user_id)) and add:
+        await reply("ℹ️ Этот человек ещё не запускал бота — пусть нажмёт /start, меню появится.")
+
+
+def parse_id(command: CommandObject):
+    if command.args and command.args.strip().isdigit():
+        return int(command.args.strip())
+    return None
+
+
+@router.message(Command("add_lawyer", "remove_lawyer", "add_admin", "remove_admin"),
+                F.func(lambda m: is_admin(m.from_user.id)))
+async def role_commands(message: Message, command: CommandObject, bot: Bot):
+    user_id = parse_id(command)
+    if user_id is None:
+        await message.answer(f"Укажи ID числом: /{command.command} 123456789\n"
+                             "Или нажми «➕ Добавить юриста» и выбери человека из контактов.")
+        return
+    add = command.command.startswith("add")
+    group = "lawyers" if "lawyer" in command.command else "admins"
+    await change_role(bot, message.from_user.id, group, user_id, add)
+
+
+@router.message(F.users_shared, F.func(lambda m: is_admin(m.from_user.id)))
+async def on_user_shared(message: Message, bot: Bot):
+    """Админ выбрал человека кнопкой «➕ Добавить …»."""
+    group = "lawyers" if message.users_shared.request_id == REQUEST_LAWYER else "admins"
+    for user_id in message.users_shared.user_ids:
+        await change_role(bot, message.from_user.id, group, user_id, add=True)
+
+
+@router.callback_query(F.data.startswith("adm:rm:"), F.func(lambda c: is_admin(c.from_user.id)))
+async def remove_button(call: CallbackQuery, bot: Bot):
+    _, _, group, user_id = call.data.split(":")
+    await call.answer()
+    await call.message.edit_reply_markup(reply_markup=None)
+    await change_role(bot, call.from_user.id, group, int(user_id), add=False)
