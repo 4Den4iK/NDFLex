@@ -1,0 +1,11 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+roles.json
+tickets.json
+clients.json
+log.jsonl
+*.csv
