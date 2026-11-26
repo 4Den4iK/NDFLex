@@ -27,6 +27,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
 import clients
+import journal
 import keyboards
 import llm
 import privacy
@@ -250,7 +251,9 @@ async def create_ticket(message: Message, bot: Bot, profile=""):
     client_name = user.full_name + (f" (@{user.username})" if user.username else "")
     card = clients.upsert(message.from_user)
     clients.add_ticket(user_id, number)
-    tickets[number] = {"client": user_id, "phone": card["phone"], "lawyer": None, "status": "waiting", "text": message.text,
+    case_id = journal.case_for(user_id)
+    journal.log(user_id, "lawyer", "Заявка юристу создана", "handed", case_id=case_id)
+    tickets[number] = {"client": user_id, "phone": card["phone"], "case_id": case_id, "lawyer": None, "status": "waiting", "text": message.text,
                        "profile": profile, "client_name": client_name, "last_activity": now, "created": now, "reminded": now, "taken": None,
                        "last_lawyer_msg": None, "closed": None, "rating": None,
                        "queued": [], "held": [], "notices": [],
@@ -386,6 +389,7 @@ async def close_ticket(bot: Bot, number, by):
     t["status"] = "closed"
     t["closed"] = time.time()
     save()
+    journal.log(t["client"], "lawyer", "Заявка закрыта", "answered", case_id=t.get("case_id"))
     if t["lawyer"] is None:
         await clear_notices(bot, number, "⚪️ Заявка #{n} отменена клиентом.")
     if by == "client" and t["lawyer"]:
@@ -491,6 +495,7 @@ async def take(call: CallbackQuery, bot: Bot):
     t.update(status="active", lawyer=lawyer_id, taken=time.time())
     touch(t)
     save()
+    journal.log(t["client"], "lawyer", "Юрист взял заявку", "handed", case_id=t.get("case_id"))
     await call.answer("Заявка ваша ✅")
 
     for chat_id, msg_id in t["notices"]:

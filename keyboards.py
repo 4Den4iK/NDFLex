@@ -177,3 +177,11 @@ def phone_request():
         resize_keyboard=True, one_time_keyboard=True,
         input_field_placeholder="Нажми «Поделиться номером»",
     )
+
+
+def lawyer_offer():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="👨‍⚖️ Передать юристу", callback_data="lawyer:start", style=ButtonStyle.PRIMARY)
+    kb.button(text="🧭 Подбор", callback_data="survey:start")
+    kb.adjust(1)
+    return kb.as_markup()

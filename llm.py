@@ -20,6 +20,10 @@ RULES = """Ты — НДФЛекс, помощник в Telegram по налог
 4) последняя строка ответа — источник из базы: <blockquote>🔗 <a href="URL">Источник</a></blockquote>.
 После ответа обязательно добавь строку --- и под ней 2 коротких (до 40 символов) следующих вопроса,
 которые пользователь, вероятно, захочет задать, каждый с новой строки и начиная с «? ».
+Последней строкой добавь служебную метку категории (пользователь её не увидит), ровно одну из:
+!категория: база — ответил по базе знаний
+!категория: вне_темы — вопрос не про вычеты и выплаты
+!категория: не_знаю — в базе нет ответа или ты не уверен
 
 Запреты:
 1. Отвечай ТОЛЬКО по базе знаний ниже. Не выдумывай законы, суммы, сроки, условия и выплаты.
@@ -45,10 +49,15 @@ HISTORY_LEN = 6
 
 
 def split_followups(full_text):
-    """Делит ответ модели на сам ответ и список подсказок следующих вопросов."""
+    """Делит ответ модели на сам ответ, подсказки следующих вопросов и метку категории."""
     answer, _, tail = full_text.partition("\n---")
     followups = [line.strip()[1:].strip() for line in tail.splitlines() if line.strip().startswith("?")]
-    return answer.strip(), [shorten(q) for q in followups[:2]]
+    category = "база"
+    for line in (tail or full_text).splitlines():
+        if line.strip().lower().startswith("!категория:"):
+            category = line.split(":", 1)[1].strip().lower()
+    answer = "\n".join(l for l in answer.splitlines() if not l.strip().lower().startswith("!категория:"))
+    return answer.strip(), [shorten(q) for q in followups[:2]], category
 
 
 def shorten(text, limit=40):
@@ -77,17 +86,17 @@ async def ask_llm(user_id, question, profile="", on_partial=None):
                 continue
             full += chunk.choices[0].delta.content or ""
             if on_partial:
-                await on_partial(full.partition("\n---")[0])
+                await on_partial(full.partition("\n---")[0].split("!категория")[0])
     except Exception as error:  # нет сети, неверный ключ, таймаут и т.д.
         logging.warning("DeepSeek недоступен: %s", error)
         return None
     if not full.strip():
         return None
-    answer, followups = split_followups(full)
+    answer, followups, category = split_followups(full)
     dialog = history.setdefault(user_id, [])
     dialog += [{"role": "user", "content": question[:2000]}, {"role": "assistant", "content": answer}]
     history[user_id] = dialog[-HISTORY_LEN:]
-    return answer, followups
+    return answer, followups, category
 
 
 SUMMARY_RULES = """Ты помощник юриста. По переписке клиента с юристами сделай короткую сводку для юриста,

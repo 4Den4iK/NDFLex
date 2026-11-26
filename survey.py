@@ -3,6 +3,7 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+import journal
 import keyboards
 import knowledge
 
@@ -84,6 +85,7 @@ def next_step(step, profile):
 @router.callback_query(F.data == "survey:start")
 async def start_survey(call: CallbackQuery):
     profiles[call.from_user.id] = {}
+    journal.log(call.from_user.id, "survey", "Подбор начат", "принято")
     text, markup = step_view("age", profiles[call.from_user.id])
     await call.message.answer(text, reply_markup=markup)
     await call.answer()
@@ -111,6 +113,7 @@ async def on_answer(call: CallbackQuery):
         text, markup = step_view(nxt, profile)
         await call.message.edit_text(text, reply_markup=markup)
     else:
+        journal.log(call.from_user.id, "survey", "Подбор пройден", "answered")
         await show_result(call, edit=True)
     await call.answer()
 

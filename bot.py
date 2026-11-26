@@ -20,7 +20,9 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, FSInputFile, Message
 
 import admin
+import classifier
 import handoff
+import journal
 import keyboards
 import knowledge
 import llm
@@ -118,6 +120,8 @@ async def start(message: Message):
     if payload == "survey":  # пришёл по ссылке на опрос
         await research.start(message)
         return
+    if role_of(user_id) == "client":
+        journal.log(user_id, "kb", "Начало диалога", "answered", case_id=journal.case_for(user_id, new=True))
     role = role_of(user_id)
     if role == "admin":
         await admin.show_panel(message)
@@ -146,6 +150,7 @@ async def survey_command(message: Message):
         await message.answer("Подбор доступен в меню клиента. Админ может открыть его через «🧪 Режим клиента».")
         return
     survey.profiles[message.from_user.id] = {}
+    journal.log(message.from_user.id, "survey", "Подбор начат", "принято")
     text, markup = survey.step_view("age", {})
     await message.answer(text, reply_markup=markup)
 
@@ -163,6 +168,7 @@ async def close_command(message: Message):
 async def kb_card(call: CallbackQuery):
     item = knowledge.BY_ID.get(call.data.split(":", 1)[1])
     if item:
+        journal.log(call.from_user.id, "kb", "Карточка из базы", "answered")
         has_result = bool(survey.profiles.get(call.from_user.id))
         await call.message.answer(knowledge.card(item), reply_markup=keyboards.card_menu(has_result),
                                   disable_web_page_preview=True)
@@ -203,25 +209,67 @@ async def send_html(bot: Bot, chat_id: int, text: str, markup=None):
                                disable_web_page_preview=True)
 
 
+REFUSAL = ("🙅 С этим я не помогу: я не меняю свои правила и не подсказываю, как обойти закон.\n\n"
+           "Могу рассказать, как <b>честно</b> вернуть деньги за учёбу, лечение, спорт и другое — "
+           "просто спроси или нажми «🧭 Подбор».")
+DISPUTE = ("⚖️ <b>Похоже, ситуация спорная</b> — например, отказ или требование от налоговой.\n\n"
+           "Тут лучше разобраться с юристом: он посмотрит документы и подскажет, что делать. "
+           "Я не юрист и не хочу ошибиться в твоём случае.")
+COMPLAINT = ("😔 Прости, что так вышло. Я передал твоё сообщение команде — его прочитает человек.\n\n"
+             "Если вопрос срочный, можно сразу написать юристу 👇")
+UNSURE = "🤔 <i>Я не уверен в ответе — лучше уточнить у юриста.</i>"
+
+
 async def answer_question(bot: Bot, chat_id: int, user_id: int, text: str):
-    # 1) Основной путь: DeepSeek отвечает по базе знаний, ответ печатается вживую.
+    # 1) Классификация по ключевым словам (F3): опасное и спорное — до нейросети
+    category, reason = classifier.classify(text)
+    journal.log(user_id, category or "unknown", "Вопрос получен", "принято")
+    if category == "risky":  # F8: не помогаем обходить правила и закон
+        journal.log(user_id, "risky", "Отказ", "refused")
+        await bot.send_message(chat_id, REFUSAL, reply_markup=keyboards.main_menu())
+        return
+    if category == "complaint":  # F4: жалоба → человеку (админам)
+        case_id = journal.case_for(user_id)
+        journal.log(user_id, "complaint", "Жалоба передана человеку", "handed")
+        for admin_id in roles.load_roles()["admins"]:
+            await handoff.safe_send(bot, admin_id, f"⚠️ <b>Жалоба</b> · обращение {case_id}\n\n"
+                                    f"<blockquote>{escape(privacy.mask(text))}</blockquote>")
+        await bot.send_message(chat_id, COMPLAINT, reply_markup=keyboards.lawyer_offer())
+        return
+    if category == "lawyer":  # F4: отказ/спор или просьба юриста → предлагаем юриста
+        journal.log(user_id, "lawyer", "Предложен юрист", "offered")
+        await bot.send_message(chat_id, DISPUTE if reason == "dispute" else
+                               "👨‍⚖️ Конечно, передам вопрос юристу — нажми кнопку ниже.",
+                               reply_markup=keyboards.lawyer_offer())
+        return
+
+    # 2) Основной путь: DeepSeek отвечает по базе знаний, ответ печатается вживую.
     await bot.send_chat_action(chat_id, "typing")
     profile = survey.profile_summary(user_id)
     result = await llm.ask_llm(user_id, text, profile, on_partial=DraftStreamer(bot, chat_id))
     if result:
-        answer, hints = result
+        answer, hints, llm_category = result
         followups[user_id] = hints
+        if llm_category.startswith("вне"):
+            journal.log(user_id, "offtopic", "Ответ ИИ", "answered")
+        elif llm_category.startswith("не"):  # F4: агент не уверен → предлагаем юриста
+            journal.log(user_id, "kb", "Ответ ИИ (не уверен)", "offered")
+            answer += "\n\n" + UNSURE
+        else:
+            journal.log(user_id, "kb", "Ответ ИИ", "answered")
         await send_html(bot, chat_id, answer, keyboards.answer_menu(user_id, hints))
         return
 
-    # 2) Нейросеть недоступна (F9): ищем карточку по ключевым словам.
+    # 3) Нейросеть недоступна (F9): ищем карточку по ключевым словам.
     item = knowledge.find_by_keywords(text)
     if item:
+        journal.log(user_id, "kb", "Ответ из базы без ИИ", "fallback")
         await bot.send_message(chat_id, knowledge.card(item), reply_markup=keyboards.card_menu(False),
                                disable_web_page_preview=True)
         return
 
-    # 3) Совсем ничего не нашли — запасной ответ.
+    # 4) Совсем ничего не нашли — запасной ответ.
+    journal.log(user_id, "offtopic", "Запасной ответ (ИИ недоступен)", "fallback")
     await bot.send_message(chat_id, FALLBACK, reply_markup=keyboards.main_menu())
 
 
@@ -267,6 +315,7 @@ async def on_text(message: Message, bot: Bot):
     # Предупреждаем о персональных данных
     found = privacy.find_personal_data(text)
     if found:
+        journal.log(user_id, "kb", "Предупреждение о личных данных", "answered")
         await message.answer(privacy.WARNING.format(kinds=", ".join(found)))
 
     # Описание ситуации для юриста
