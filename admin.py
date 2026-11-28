@@ -12,6 +12,7 @@ import clients
 import handoff
 import knowledge
 import llm
+import report
 import research
 import keyboards
 import roles
@@ -38,7 +39,7 @@ ADMIN_HELP = (
     "➕ <b>Добавить юриста / админа</b> — выберите человека из контактов Telegram "
     "(или отправьте команду с ID: /add_lawyer 123456789)\n"
     "📇 <b>Клиенты</b> — кто обращался к юристам: имя, @username, ID, телефон + выгрузка в Excel\n"
-    "📊 <b>Отчёт</b> — сводка по заявкам и оценкам\n"
+    "📊 <b>Отчёт</b> — обращения по категориям, сколько передано человеку, заявки, журнал в CSV\n"
     "📝 <b>Опрос</b> — ссылка на опрос аудитории, статистика ответов и выгрузка\n"
     "🧪 <b>Режим клиента</b> — посмотреть бота глазами клиента, вернуться — «🔙 Вернуться в админку»\n\n"
     "<blockquote>Новый юрист сразу получает своё меню. Если он ещё не запускал бота — "
@@ -153,7 +154,7 @@ async def admin_message(message: Message, bot: Bot):
     elif text == BTN_CLIENTS:
         await show_clients(message)
     elif text == BTN_REPORT:
-        await message.answer(report_text())
+        await message.answer(report_text(), reply_markup=report_menu())
     elif text == BTN_CLIENT_MODE:
         await enter_client_mode(message)
     elif text == BTN_ADMIN_HELP:
@@ -314,7 +315,7 @@ async def show_clients(message: Message):
 
 @router.message(Command("report"), F.func(lambda m: is_admin(m.from_user.id)))
 async def report_command(message: Message):
-    await message.answer(report_text())
+    await message.answer(report_text(), reply_markup=report_menu())
 
 
 async def show_team(message: Message):
@@ -334,17 +335,59 @@ async def show_team(message: Message):
 
 
 def report_text():
-    """Простая сводка по заявкам. Полный отчёт по журналу событий — следующий шаг (F7)."""
+    """Отчёт F7: обращения по категориям, сколько передано человеку, заявки юристам."""
+    s = report.summary()
+    lines = ["📊 <b>Отчёт НДФЛекса</b>", f"<i>Обращений: {s['cases']} · событий в журнале: {s['events']}</i>"]
+    if s["cases"]:
+        lines.append("\n<b>Обращения по категориям</b>")
+        for category, n in s["by_category"].most_common():
+            lines.append(f"<code>{research.bar(n, s['cases'])}</code> <b>{n}</b> · {category}")
+        a = s["actions"]
+        lines += ["\n<b>Что сделал агент</b>",
+                  f"💬 Ответил: {a.get('ответил', 0)}",
+                  f"👨‍⚖️ Передал человеку: {a.get('передал человеку', 0)} "
+                  f"<i>(обращений: {s['handed_cases']})</i>",
+                  f"🤝 Предложил юриста: {a.get('предложил юриста', 0)}",
+                  f"🙅 Отказал: {a.get('отказал', 0)}",
+                  f"🛟 Запасной ответ (ИИ недоступен): {a.get('запасной ответ', 0)}"]
     tickets = handoff.tickets.values()
     count = lambda status: sum(1 for t in tickets if t["status"] == status)
     up = sum(1 for t in tickets if t.get("rating") == "up")
     down = sum(1 for t in tickets if t.get("rating") == "down")
-    return ("📊 <b>Отчёт по заявкам юристам</b>\n\n"
-            f"Всего: <b>{len(handoff.tickets)}</b>\n"
-            f"⏳ Ждут юриста: {count('waiting')}\n"
-            f"🟢 В работе: {count('active') + count('paused')}\n"
-            f"🔒 Закрыто: {count('closed')}\n"
-            f"👍 Помогли: {up} · 👎 Не помогли: {down}")
+    lines += ["\n<b>Заявки юристам</b>",
+              f"⏳ Ждут: {count('waiting')} · 🟢 В работе: {count('active') + count('paused')} · "
+              f"🔒 Закрыто: {count('closed')}",
+              f"👍 Помогли: {up} · 👎 Не помогли: {down}"]
+    return "\n".join(lines)
+
+
+def report_menu():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="⏱ Самые долгие переходы", callback_data="adm:rp:slow")
+    kb.button(text="📥 Журнал в CSV (для Excel и PM4Py)", callback_data="adm:rp:csv")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
+@router.callback_query(F.data.startswith("adm:rp:"), F.func(lambda c: is_admin(c.from_user.id)))
+async def report_buttons(call: CallbackQuery, bot: Bot):
+    action = call.data.split(":")[2]
+    await call.answer()
+    if action == "csv":
+        await bot.send_document(call.from_user.id, BufferedInputFile(report.to_csv(), "journal.csv"),
+                                caption="Журнал событий: case_id, activity, timestamp, category, action. "
+                                        "Без персональных данных.")
+        return
+    rows = report.transitions()
+    if not rows:
+        await bot.send_message(call.from_user.id, "Пока мало данных для анализа переходов.")
+        return
+    lines = ["⏱ <b>Самые долгие переходы между шагами</b>", "<i>Среднее время внутри одного обращения</i>", ""]
+    for a, b, avg, n in rows[:8]:
+        lines.append(f"<b>{report.human(avg)}</b> · {escape(a)} → {escape(b)} <i>({n} раз)</i>")
+    slowest = rows[0]
+    lines.append(f"\n🐢 Дольше всего: <b>{escape(slowest[0])} → {escape(slowest[1])}</b>")
+    await bot.send_message(call.from_user.id, "\n".join(lines))
 
 
 # ---------- добавление и удаление ----------
