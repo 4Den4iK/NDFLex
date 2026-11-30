@@ -220,7 +220,20 @@ COMPLAINT = ("😔 Прости, что так вышло. Я передал т�
 UNSURE = "🤔 <i>Я не уверен в ответе — лучше уточнить у юриста.</i>"
 
 
+MAX_LEN = 2000  # длиннее — обрезаем, нейросеть получает первые 2000 символов
+
+
 async def answer_question(bot: Bot, chat_id: int, user_id: int, text: str):
+    # 0) Граничные случаи: пустое сообщение или одни символы/эмодзи — нечего классифицировать
+    if not any(ch.isalnum() for ch in text):
+        journal.log(user_id, "offtopic", "Непонятное сообщение", "answered")
+        await bot.send_message(chat_id, "Не понял 🙂 Напиши вопрос словами — например: "
+                               "<i>«Вернут ли деньги за курсы английского?»</i>")
+        return
+    if len(text) > MAX_LEN:
+        await bot.send_message(chat_id, "✂️ Сообщение очень длинное — я прочитаю первые 2000 символов.")
+        text = text[:MAX_LEN]
+
     # 1) Классификация по ключевым словам (F3): опасное и спорное — до нейросети
     category, reason = classifier.classify(text)
     journal.log(user_id, category or "unknown", "Вопрос получен", "принято")
