@@ -11,3 +11,4 @@ log.jsonl
 *.csv
 research.json
 process_map.png
+docs/hash/demo_log.jsonl
