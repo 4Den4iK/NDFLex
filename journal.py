@@ -9,6 +9,7 @@
 
 Хэш-цепочка (F6) добавляется в функцию write() — поля prev_hash и hash.
 """
+import hashlib
 import json
 import secrets
 import time
@@ -45,8 +46,27 @@ def case_for(user_id, new=False):
     return current[0]
 
 
+def calc_hash(record):
+    """SHA-256 от записи без поля hash."""
+    data = {k: v for k, v in record.items() if k != "hash"}
+    s = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def last_hash():
+    """hash последней записи или 64 нуля, если записей нет."""
+    if not LOG_FILE.exists():
+        return "0" * 64
+    lines = [l for l in LOG_FILE.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if not lines:
+        return "0" * 64
+    return json.loads(lines[-1])["hash"]
+
+
 def write(record):
-    """Дописывает одну запись в журнал. Здесь же будет хэш-цепочка (F6)."""
+    """Дописывает одну запись в журнал с хэш-цепочкой (F6)."""
+    record["prev_hash"] = last_hash()
+    record["hash"] = calc_hash(record)
     with LOG_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
