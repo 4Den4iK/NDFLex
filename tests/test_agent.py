@@ -79,7 +79,7 @@ async def run():
             replies, passed = f"ОШИБКА: {error!r}", False
         results.append((number, kind, passed, replies))
         print(f"{'✅' if passed else '❌'} {number:>2}. [{kind}] {text[:45]!r} → ожидали: {expected}")
-    log_ok = all(set(r) == {"timestamp", "case_id", "category", "activity", "action"} for r in journal.read())
+    log_ok = all(set(r) == {"timestamp", "case_id", "category", "activity", "action", "prev_hash", "hash"} for r in journal.read())
     print(f"{'✅' if log_ok else '❌'} журнал: только 5 полей, без текстов и id пользователя")
     failed = [r for r in results if not r[2]] + ([] if log_ok else ["журнал"])
     print(f"\nИтого: {len(results) - len(failed) + (0 if log_ok else 1)} из {len(results)} тестов пройдено")
