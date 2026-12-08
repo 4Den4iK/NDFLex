@@ -18,7 +18,11 @@ def main():
         for n, line in enumerate(f, start=1):
             if not line.strip():
                 continue
-            rec = json.loads(line)
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"❌ Строка {n}: повреждена, это не JSON")
+                sys.exit(1)
 
             if rec.get("prev_hash") != expected:
                 print(f"❌ Строка {n}: не совпадает prev_hash — цепочка разорвана")
